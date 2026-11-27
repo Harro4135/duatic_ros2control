@@ -88,9 +88,9 @@ hardware_interface::return_type DuaDriveInterfaceMock::write([[maybe_unused]] co
     throw std::runtime_error("Maximum velocity exceeded on joint: " + get_name());
   }
 
-  if (active_mode_ == rsl_drive_sdk::mode::ModeEnum::JointVelocity) {
-    // Especially support the joint velocity mode where we calculate the position from the last position and the
-    // velocity
+  if (active_mode_ == rsl_drive_sdk::mode::ModeEnum::JointVelocity ||
+      active_mode_ == rsl_drive_sdk::mode::ModeEnum::MotorVelocity) {
+    // Especially support velocity modes where we integrate the position from the last position and the velocity
     state_.joint_velocity = command_.joint_velocity;
     state_.joint_position += command_.joint_velocity * period.to_chrono<std::chrono::duration<float>>().count();
   } else {
@@ -99,6 +99,10 @@ hardware_interface::return_type DuaDriveInterfaceMock::write([[maybe_unused]] co
     state_.joint_velocity = command_.joint_velocity;
     state_.joint_position = command_.joint_position;
   }
+  state_.motor_position = state_.joint_position;
+  state_.motor_velocity = state_.joint_velocity;
+  state_.motor_position_joint = state_.joint_position;
+  state_.motor_velocity_joint = state_.joint_velocity;
 
   return hardware_interface::return_type::OK;
 }

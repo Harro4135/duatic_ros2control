@@ -73,6 +73,11 @@ struct DuaDriveInterfaceState
   double joint_acceleration{};
   double joint_torque{};
 
+  double motor_position{};
+  double motor_velocity{};
+  double motor_position_joint{};
+  double motor_velocity_joint{};
+
   double current_q{};
   double current_d{};
   double current_coil_A{};
@@ -179,8 +184,16 @@ public:
     previous_mode_ = active_mode_;
     active_mode_ = mode;
 
-    // Configure the current position as target position to avoid sudden jumps
+    // Configure the current position as target position and zero velocity to avoid sudden jumps
     command_.joint_position = state_.joint_position;
+    command_.joint_velocity = 0.0;
+
+    // Restore default YAML PID gains so custom gains from a previous controller do not leak across mode switches
+    if (has_default_gains_) {
+      command_.p_gain = default_p_gain_;
+      command_.i_gain = default_i_gain_;
+      command_.d_gain = default_d_gain_;
+    }
   }
   rsl_drive_sdk::mode::ModeEnum get_active_drive_mode() const
   {
@@ -227,6 +240,11 @@ protected:
 
   rsl_drive_sdk::mode::ModeEnum active_mode_{ rsl_drive_sdk::mode::ModeEnum::Freeze };
   rsl_drive_sdk::mode::ModeEnum previous_mode_{ rsl_drive_sdk::mode::ModeEnum::JointPositionVelocityTorquePidGains };
+
+  bool has_default_gains_{ false };
+  double default_p_gain_{ 0.0 };
+  double default_i_gain_{ 0.0 };
+  double default_d_gain_{ 0.0 };
 
   std::vector<hardware_interface::InterfaceDescription> state_interface_descriptions_;
   std::vector<hardware_interface::InterfaceDescription> command_interface_descriptions_;

@@ -26,6 +26,40 @@ gravity_compensation_controller:
     default_value: false
     description: "In addition to the gravity compensation also account for coriolis effects"
 
+  acceleration_feedforward_scale:
+    type: double
+    default_value: 0.0
+    description: "Scale factor [0..1] for Pinocchio RNEA inertial acceleration feedforward using acceleration_commanded"
+  acceleration_filter_alpha:
+    type: double
+    default_value: 0.85
+    description: "EMA filter alpha [0..1) on acceleration_commanded (higher = smoother)"
+  max_acceleration_torque:
+    type: double
+    default_value: 25.0
+    description: "Per-joint clamp [Nm] on inertial acceleration feedforward torque"
+
+  friction_feedforward_scale:
+    type: double
+    default_value: 0.0
+    description: "Scale factor [0..1] for target-velocity-driven coupled Coulomb+viscous friction feedforward"
+  friction_kinetic:
+    type: double_array
+    default_value: []
+    description: "Per-drive Coulomb/kinetic friction [Nm]"
+  friction_viscous:
+    type: double_array
+    default_value: []
+    description: "Per-drive viscous friction [Nm*s/rad]"
+  friction_velocity_epsilon:
+    type: double
+    default_value: 0.02
+    description: "Smooth tanh zero-crossing width [rad/s] for kinetic friction feedforward"
+  drive_coupling:
+    type: double_array
+    default_value: []
+    description: "Optional NxN row-major coupling matrix C mapping serial velocities to coupled drive velocities (default: identity)"
+
   enable_introspection:
     type: bool
     default_value: false

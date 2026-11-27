@@ -26,6 +26,8 @@
 
 #include <duatic_controllers/gravity_compensation_controller.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <hardware_interface/types/hardware_interface_type_values.hpp>
 #include <hardware_interface/introspection.hpp>
 #include <controller_interface/helpers.hpp>
@@ -66,6 +68,8 @@ controller_interface::InterfaceConfiguration GravityCompensationController::stat
   for (auto& joint : joints) {
     config.names.emplace_back(joint + "/" + hardware_interface::HW_IF_POSITION);
     config.names.emplace_back(joint + "/" + hardware_interface::HW_IF_VELOCITY);
+    config.names.emplace_back(joint + "/velocity_commanded");
+    config.names.emplace_back(joint + "/acceleration_commanded");
   }
 
   return config;
@@ -113,10 +117,24 @@ GravityCompensationController::on_configure([[maybe_unused]] const rclcpp_lifecy
   // (Re)Build full-size vectors for all robot joints (Pinocchio expects this)
   q_ = Eigen::VectorXd::Zero(pinocchio_model_.nq);
   v_ = Eigen::VectorXd::Zero(pinocchio_model_.nv);
+  a_filt_ = Eigen::VectorXd::Zero(pinocchio_model_.nv);
+  v_zero_ = Eigen::VectorXd::Zero(pinocchio_model_.nv);
   tau_gravity_ = Eigen::VectorXd::Zero(pinocchio_model_.nv);
   tau_coriolis_ = Eigen::VectorXd::Zero(pinocchio_model_.nv);
+  tau_inertia_ = Eigen::VectorXd::Zero(pinocchio_model_.nv);
   joint_effort_.clear();
   joint_effort_.resize(params_.joints.size(), 0.0);
+
+  // Build N x N drive coupling matrix C (defaults to identity if not specified)
+  const auto n = static_cast<Eigen::Index>(params_.joints.size());
+  drive_coupling_ = Eigen::MatrixXd::Identity(n, n);
+  if (params_.drive_coupling.size() == static_cast<std::size_t>(n * n)) {
+    for (Eigen::Index r = 0; r < n; ++r) {
+      for (Eigen::Index c = 0; c < n; ++c) {
+        drive_coupling_(r, c) = params_.drive_coupling[static_cast<std::size_t>(r * n + c)];
+      }
+    }
+  }
 
   // Build pinocchio-joint index caches
   joint_q_idx_.resize(params_.joints.size());
@@ -175,7 +193,12 @@ GravityCompensationController::on_activate([[maybe_unused]] const rclcpp_lifecyc
   joint_position_state_interfaces_.reserve(params_.joints.size());
   joint_velocity_state_interfaces_.clear();
   joint_velocity_state_interfaces_.reserve(params_.joints.size());
+  joint_velocity_cmd_state_interfaces_.clear();
+  joint_velocity_cmd_state_interfaces_.reserve(params_.joints.size());
+  joint_accel_cmd_state_interfaces_.clear();
+  joint_accel_cmd_state_interfaces_.reserve(params_.joints.size());
   initial_joint_positions_.clear();
+  a_filt_.setZero();
 
   // Do allocation one but clear it in the activate function to to be sure
   state_msg_.joints.clear();
@@ -196,6 +219,11 @@ GravityCompensationController::on_activate([[maybe_unused]] const rclcpp_lifecyc
     RCLCPP_WARN(get_node()->get_logger(), "Could not get ordered state interfaces - velocity");
     return controller_interface::CallbackReturn::FAILURE;
   }
+
+  has_velocity_cmd_interfaces_ = controller_interface::get_ordered_interfaces(
+      state_interfaces_, params_.joints, "velocity_commanded", joint_velocity_cmd_state_interfaces_);
+  has_accel_cmd_interfaces_ = controller_interface::get_ordered_interfaces(
+      state_interfaces_, params_.joints, "acceleration_commanded", joint_accel_cmd_state_interfaces_);
 
   if (!params_.dry_run) {
     if (!controller_interface::get_ordered_interfaces(
@@ -276,17 +304,64 @@ controller_interface::return_type GravityCompensationController::update([[maybe_
     }
   }
 
+  // Refresh dynamic feedforward / damping parameters live
+  if (param_listener_->is_old(params_)) {
+    params_ = param_listener_->get_params();
+  }
+
   // Gravity Compensation
   tau_gravity_ = pinocchio::computeGeneralizedGravity(pinocchio_model_, pinocchio_data_, q_);
 
   // Coriolis Compensation
-  if (params_.enable_coriolis_compensation) {  // else: stays zero as initialized in on_configure
+  if (params_.enable_coriolis_compensation) {
     tau_coriolis_ = pinocchio::computeCoriolisMatrix(pinocchio_model_, pinocchio_data_, q_, v_) * v_;
+  } else {
+    tau_coriolis_.setZero();
   }
 
-  // combine into joint_effort command
+  // Inertial Acceleration Feedforward: M(q) * a_des (computed as RNEA(q, 0, a_filt) - g(q))
+  tau_inertia_.setZero();
+  if (params_.acceleration_feedforward_scale > 0.0 && has_accel_cmd_interfaces_) {
+    const double alpha_a = std::clamp(params_.acceleration_filter_alpha, 0.0, 0.999);
+    for (std::size_t i = 0; i < joint_count; i++) {
+      const double a_raw =
+          duatic::controllers::compat::require_value(joint_accel_cmd_state_interfaces_.at(i).get());
+      const auto idx = joint_v_idx_[i];
+      a_filt_[idx] = alpha_a * a_filt_[idx] + (1.0 - alpha_a) * a_raw;
+    }
+    tau_inertia_ =
+        pinocchio::rnea(pinocchio_model_, pinocchio_data_, q_, v_zero_, a_filt_) - tau_gravity_;
+  }
+
+  // Coupled Target-Velocity Friction Feedforward (buzz-free at rest: dq_cmd == 0 -> tau_f == 0)
+  const auto n = static_cast<Eigen::Index>(joint_count);
+  Eigen::VectorXd tau_friction = Eigen::VectorXd::Zero(n);
+  if (params_.friction_feedforward_scale > 0.0 && has_velocity_cmd_interfaces_ &&
+      params_.friction_kinetic.size() == joint_count && params_.friction_viscous.size() == joint_count) {
+    Eigen::VectorXd dq_cmd(n);
+    for (std::size_t i = 0; i < joint_count; i++) {
+      dq_cmd[static_cast<Eigen::Index>(i)] =
+          duatic::controllers::compat::require_value(joint_velocity_cmd_state_interfaces_.at(i).get());
+    }
+    const Eigen::VectorXd dq_drive = drive_coupling_ * dq_cmd;
+    Eigen::VectorXd tau_drive_f(n);
+    const double eps = std::max(params_.friction_velocity_epsilon, 1e-4);
+    for (std::size_t i = 0; i < joint_count; i++) {
+      const double v_d = dq_drive[static_cast<Eigen::Index>(i)];
+      tau_drive_f[static_cast<Eigen::Index>(i)] =
+          params_.friction_kinetic[i] * std::tanh(v_d / eps) + params_.friction_viscous[i] * v_d;
+    }
+    tau_friction = params_.friction_feedforward_scale * (drive_coupling_.transpose() * tau_drive_f);
+  }
+
+  // Combine into joint_effort command
+  const double max_acc_tau = std::max(params_.max_acceleration_torque, 0.0);
   for (std::size_t i = 0; i < joint_count; i++) {
-    joint_effort_[i] = tau_gravity_[joint_v_idx_[i]] + tau_coriolis_[joint_v_idx_[i]];
+    const auto v_idx = joint_v_idx_[i];
+    const double acc_ff =
+        std::clamp(params_.acceleration_feedforward_scale * tau_inertia_[v_idx], -max_acc_tau, max_acc_tau);
+    joint_effort_[i] =
+        tau_gravity_[v_idx] + tau_coriolis_[v_idx] + acc_ff + tau_friction[static_cast<Eigen::Index>(i)];
   }
 
   // command to hw

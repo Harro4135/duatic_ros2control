@@ -126,12 +126,18 @@ void DuaDriveInterface::on_bus_startup_finished()
                          ->getPidGains();
   if (!gains) {
     RCLCPP_ERROR_STREAM(logger_, "Drive: " << get_name() << " failed to obtain pid gains");
-  }
-  command_.p_gain = gains->getP();
-  command_.i_gain = gains->getI();
-  command_.d_gain = gains->getD();
+  } else {
+    default_p_gain_ = gains->getP();
+    default_i_gain_ = gains->getI();
+    default_d_gain_ = gains->getD();
+    has_default_gains_ = true;
 
-  RCLCPP_INFO_STREAM(logger_, "PID Gains: " << gains.value());
+    command_.p_gain = default_p_gain_;
+    command_.i_gain = default_i_gain_;
+    command_.d_gain = default_d_gain_;
+
+    RCLCPP_INFO_STREAM(logger_, "PID Gains: " << gains.value());
+  }
 
   // Maximum velocity -- NOTE: this overrides any values configured in the drive config files
   if (!drive_->getGearboxRatio(configured_gear_ratio_)) {
@@ -311,6 +317,17 @@ hardware_interface::return_type DuaDriveInterface::read([[maybe_unused]] const r
   state_.temperature_coil_B = state.getCoilTemp2();
   state_.temperature_coil_C = state.getCoilTemp3();
 
+  // Dual-encoder states (motor side, raw & divided by gearbox ratio into coupled joint space)
+  state_.motor_position = state.getMotorPosition();
+  state_.motor_velocity = state.getMotorVelocity();
+  if (std::abs(configured_gear_ratio_) > 1e-6f) {
+    state_.motor_position_joint = state_.motor_position / static_cast<double>(configured_gear_ratio_);
+    state_.motor_velocity_joint = state_.motor_velocity / static_cast<double>(configured_gear_ratio_);
+  } else {
+    state_.motor_position_joint = state_.joint_position;
+    state_.motor_velocity_joint = state_.joint_velocity;
+  }
+
   // These fields are reused
   state_.power_active = state.getGearPosition();
   state_.power_reactive = state.getGearVelocity();
@@ -349,6 +366,7 @@ hardware_interface::return_type DuaDriveInterface::write([[maybe_unused]] const 
 
     cmd.setJointPosition(command_.joint_position);
     cmd.setJointVelocity(command_.joint_velocity);
+    cmd.setMotorVelocity(command_.joint_velocity * static_cast<double>(configured_gear_ratio_));
     cmd.setJointTorque(command_.joint_torque);
     cmd.setPidGains(gains);
 

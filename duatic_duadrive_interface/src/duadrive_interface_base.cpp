@@ -69,7 +69,12 @@ void DuaDriveInterfaceBase::generate_state_interface_descriptions()
 
     create_interface_description<double>(get_name(), "voltage_coil_A", 0.0),
     create_interface_description<double>(get_name(), "voltage_coil_B", 0.0),
-    create_interface_description<double>(get_name(), "voltage_coil_C", 0.0)
+    create_interface_description<double>(get_name(), "voltage_coil_C", 0.0),
+
+    create_interface_description<double>(get_name(), "motor_position", 0.0),
+    create_interface_description<double>(get_name(), "motor_velocity", 0.0),
+    create_interface_description<double>(get_name(), "motor_position_joint", 0.0),
+    create_interface_description<double>(get_name(), "motor_velocity_joint", 0.0)
   };
 
   state_interface_mapping_.insert({ state_interface_descriptions_[0].get_name(), &state_.joint_position });
@@ -99,6 +104,11 @@ void DuaDriveInterfaceBase::generate_state_interface_descriptions()
   state_interface_mapping_.insert({ state_interface_descriptions_[19].get_name(), &state_.voltage_coil_A });
   state_interface_mapping_.insert({ state_interface_descriptions_[20].get_name(), &state_.voltage_coil_B });
   state_interface_mapping_.insert({ state_interface_descriptions_[21].get_name(), &state_.voltage_coil_C });
+
+  state_interface_mapping_.insert({ state_interface_descriptions_[22].get_name(), &state_.motor_position });
+  state_interface_mapping_.insert({ state_interface_descriptions_[23].get_name(), &state_.motor_velocity });
+  state_interface_mapping_.insert({ state_interface_descriptions_[24].get_name(), &state_.motor_position_joint });
+  state_interface_mapping_.insert({ state_interface_descriptions_[25].get_name(), &state_.motor_velocity_joint });
 
   assert((state_interface_mapping_.size() == state_interface_descriptions_.size()) && "Error in interface mapping "
                                                                                       "sizes");

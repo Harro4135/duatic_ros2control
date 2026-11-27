@@ -76,6 +76,11 @@ private:
 
   std::vector<std::reference_wrapper<hardware_interface::LoanedStateInterface>> joint_position_state_interfaces_;
   std::vector<std::reference_wrapper<hardware_interface::LoanedStateInterface>> joint_velocity_state_interfaces_;
+  std::vector<std::reference_wrapper<hardware_interface::LoanedStateInterface>> joint_velocity_cmd_state_interfaces_;
+  std::vector<std::reference_wrapper<hardware_interface::LoanedStateInterface>> joint_accel_cmd_state_interfaces_;
+
+  bool has_velocity_cmd_interfaces_{ false };
+  bool has_accel_cmd_interfaces_{ false };
 
   using StatusMsg = duatic_controller_msgs::msg::GravityCompensationControllerStatus;
   using StatusMsgPublisher = realtime_tools::RealtimePublisher<StatusMsg>;
@@ -92,9 +97,13 @@ private:
   // State buffer
   Eigen::VectorXd q_;
   Eigen::VectorXd v_;
+  Eigen::VectorXd a_filt_;
+  Eigen::VectorXd v_zero_;
+  Eigen::MatrixXd drive_coupling_;
   // target buffer
   Eigen::VectorXd tau_gravity_;
   Eigen::VectorXd tau_coriolis_;
+  Eigen::VectorXd tau_inertia_;
   std::vector<double> joint_effort_;
 
   StatusMsg state_msg_;
